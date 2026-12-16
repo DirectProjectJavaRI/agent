@@ -25,7 +25,9 @@ package org.nhindirect.stagent.cryptography;
 import java.security.spec.MGF1ParameterSpec;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Set;
 import java.util.List;
+import java.util.Map;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -35,7 +37,6 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
-import java.security.interfaces.RSAPublicKey;
 
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
@@ -56,6 +57,8 @@ import org.bouncycastle.asn1.cms.Attribute;
 import org.bouncycastle.asn1.cms.AttributeTable;
 import org.bouncycastle.asn1.cms.CMSAttributes;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.pkcs.RSAESOAEPparams;
 import org.bouncycastle.asn1.smime.SMIMECapabilitiesAttribute;
 import org.bouncycastle.asn1.smime.SMIMECapability;
@@ -65,6 +68,7 @@ import org.bouncycastle.cert.jcajce.JcaCertStore;
 import org.bouncycastle.cms.CMSProcessableByteArray;
 import org.bouncycastle.cms.CMSSignedData;
 import org.bouncycastle.cms.CMSSignedDataGenerator;
+import org.bouncycastle.cms.Recipient;
 import org.bouncycastle.cms.RecipientId;
 import org.bouncycastle.cms.RecipientInformation;
 import org.bouncycastle.cms.RecipientInformationStore;
@@ -72,6 +76,9 @@ import org.bouncycastle.cms.SignerInformation;
 import org.bouncycastle.cms.jcajce.JcaSignerInfoGeneratorBuilder;
 import org.bouncycastle.cms.jcajce.JcaSimpleSignerInfoVerifierBuilder;
 import org.bouncycastle.cms.jcajce.JceCMSContentEncryptorBuilder;
+import org.bouncycastle.cms.jcajce.JceKEMEnvelopedRecipient;
+import org.bouncycastle.cms.jcajce.JceKEMRecipientId;
+import org.bouncycastle.cms.jcajce.JceKEMRecipientInfoGenerator;
 import org.bouncycastle.cms.jcajce.JceKeyTransEnvelopedRecipient;
 import org.bouncycastle.cms.jcajce.JceKeyTransRecipientInfoGenerator;
 import org.bouncycastle.mail.smime.CMSProcessableBodyPart;
@@ -510,52 +517,46 @@ public class SMIMECryptographerImpl implements Cryptographer
 
         try
         {
+            int recipientCount = 0;
             for(X509Certificate cert : encryptingCertificates)
             {
                 // ensure the certificates key is allowed
-                if (isAllowedCertKey(cert)) {
-                    if (log.isDebugEnabled()) {
-                        log.debug("Encrypting: Encryption algorithm is " + this.m_encryptionAlgorithm.algName + "(" + m_encryptionAlgorithm.getOID().toString() + ")");
-                        log.debug("Encrypting: Key encryption algorithm is " + this.m_keyEncryptionAlgorithm.algName + "(" + this.m_keyEncryptionAlgorithm.getOID().toString() + ")");
-                    }
-                    JcaAlgorithmParametersConverter paramsConverter = new JcaAlgorithmParametersConverter();
-                    if( m_keyEncryptionAlgorithm == EncryptionAlgorithm.RSA_OAEP) {
-                        OAEPParameterSpec oaepSpec = null;
-                        if( m_keyEncryptionDigestAlgorithm == DigestAlgorithm.SHA256){
-                            oaepSpec = new OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT);
-                        }
-                        if( m_keyEncryptionDigestAlgorithm == DigestAlgorithm.SHA384){
-                            oaepSpec = new OAEPParameterSpec("SHA-384", "MGF1", MGF1ParameterSpec.SHA384, PSource.PSpecified.DEFAULT);
-                        }
-                        if( m_keyEncryptionDigestAlgorithm == DigestAlgorithm.SHA512){
-                            oaepSpec = new OAEPParameterSpec("SHA-512", "MGF1", MGF1ParameterSpec.SHA512, PSource.PSpecified.DEFAULT);
-                        }
-                        if( m_keyEncryptionDigestAlgorithm == DigestAlgorithm.SHA1){
-                            oaepSpec = new OAEPParameterSpec("SHA-1", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT);
-                        }
-
-                        AlgorithmIdentifier algorithmIdentifier = paramsConverter.getAlgorithmIdentifier(PKCSObjectIdentifiers.id_RSAES_OAEP, oaepSpec);
-                        if (log.isDebugEnabled()) {
-                            ASN1Encodable asn1Encodable = algorithmIdentifier.getParameters();
-                            RSAESOAEPparams rsaesoaePparams = (RSAESOAEPparams)asn1Encodable;
-                            log.debug("Encrypting: Key encryption algorithm parameters: Hash Algorithm: " + rsaesoaePparams.getHashAlgorithm().getAlgorithm().getId() +  " Mask Gen Algorithm: " + rsaesoaePparams.getMaskGenAlgorithm().getAlgorithm().getId() + " P Source Algorithm: " + rsaesoaePparams.getPSourceAlgorithm().getAlgorithm().getId());
-                        }
-                        // JceKeyTransRecipientInfoGenerator has at least 2 constructors
-                        // with just a cert as the arg, the algorithm defaults to new JceAsymmetricKeyWrapper(recipientCert) for the AsymmetricKeyWrapper, which is RSA PKCS15
-                        // you can also pass in the wrapper, RSA OAEP for example
-                        JceKeyTransRecipientInfoGenerator jceKey = new JceKeyTransRecipientInfoGenerator(cert, algorithmIdentifier).setProvider(CryptoExtensions.getJCEProviderName());
-
-                        // KeyEncryption set to RSA OAEP
-                        gen.addRecipientInfoGenerator(jceKey);
-                    }
-                    if( m_keyEncryptionAlgorithm == EncryptionAlgorithm.RSA_PKCS1_V15) {
-                        // Original version - KeyEncryption defaults to PKCS#1 v1.5 padding
-                        gen.addRecipientInfoGenerator(new JceKeyTransRecipientInfoGenerator(cert).setProvider(CryptoExtensions.getJCEProviderName()));
-                    }
-
-
+                if (!isAllowedCertKey(cert))
+                {
+                    log.warn("Skipping recipient certificate {}: its key size/strength is not allowed", cert.getSubjectX500Principal());
+                    continue;
                 }
+
+                // choose the recipient type from the algorithm OID in the certificate's SubjectPublicKeyInfo
+                final ASN1ObjectIdentifier keyAlgOid = getPublicKeyAlgorithmOid(cert);
+                if (isRsaKey(keyAlgOid)) {
+                    if (!addRsaRecipient(gen, cert))
+                    {
+                        log.warn("Skipping recipient certificate {}: the key encryption algorithm {} cannot be used with an RSA key",
+                                cert.getSubjectX500Principal(), m_keyEncryptionAlgorithm.algName);
+                        continue;
+                    }
+                }
+                else if (isMlKemKey(keyAlgOid)) {
+                    addMlKemRecipient(gen, cert);
+                }
+                else if (isHybridKemKey(keyAlgOid)) {
+                    addHybridRecipient(gen, cert);
+                }
+                else {
+                    // one certificate we can't use must not prevent encrypting to the others
+                    log.warn("Skipping recipient certificate {}: unsupported public key algorithm for encryption: {} ({})",
+                            cert.getSubjectX500Principal(), keyAlgOid.getId(), cert.getPublicKey().getAlgorithm());
+                    continue;
+                }
+
+                ++recipientCount;
             }
+
+            // the generator does not object to having no recipients; it would produce a message that nobody can decrypt
+            if (recipientCount == 0)
+                throw new NHINDException(MimeError.DisallowedEncryptionAlgorithm,
+                        "None of the recipient certificates can be used for encryption.");
 
             final ASN1ObjectIdentifier encryAlgOID = new ASN1ObjectIdentifier(this.m_encryptionAlgorithm.getOID());
             final OutputEncryptor encryptor = new JceCMSContentEncryptorBuilder(encryAlgOID).
@@ -568,12 +569,150 @@ public class SMIMECryptographerImpl implements Cryptographer
             //encryAlgOID,
             //CryptoExtensions.getJCEProviderNameForTypeAndAlgorithm("Cipher", encryAlgOID));
         }
+        catch (NHINDException e)
+        {
+            // keep the specific error, such as an unsupported recipient key algorithm, instead of wrapping it as Unexpected
+            throw e;
+        }
         catch (Exception e)
         {
             throw new MimeException(MimeError.Unexpected, e);
         }
 
         return retVal;
+    }
+
+    /**
+     * Gets the public key algorithm OID from the certificate's SubjectPublicKeyInfo.  This is independent of the name
+     * the JCA provider that parsed the certificate chooses to report from PublicKey.getAlgorithm().
+     */
+    private static ASN1ObjectIdentifier getPublicKeyAlgorithmOid(X509Certificate cert)
+    {
+        return SubjectPublicKeyInfo.getInstance(cert.getPublicKey().getEncoded()).getAlgorithm().getAlgorithm();
+    }
+
+    // RSA keys usable for key transport.  RSASSA-PSS (1.2.840.113549.1.1.10) keys are signature-only and intentionally excluded.
+    private static boolean isRsaKey(ASN1ObjectIdentifier oid)
+    {
+        return PKCSObjectIdentifiers.rsaEncryption.equals(oid) || PKCSObjectIdentifiers.id_RSAES_OAEP.equals(oid);
+    }
+
+    private static boolean isMlKemKey(ASN1ObjectIdentifier oid)
+    {
+        return NISTObjectIdentifiers.id_alg_ml_kem_512.equals(oid) ||
+               NISTObjectIdentifiers.id_alg_ml_kem_768.equals(oid) ||
+               NISTObjectIdentifiers.id_alg_ml_kem_1024.equals(oid);
+    }
+
+    // Supported hybrid (composite ML-KEM + classical) public key algorithms from the IETF LAMPS composite ML-KEM draft.
+    // Revisit these OIDs when the draft is finalized.  Requires BouncyCastle 1.87 or later at runtime.
+    private static final Set<ASN1ObjectIdentifier> HYBRID_KEM_OIDS = Set.of(
+            new ASN1ObjectIdentifier("1.3.6.1.5.5.7.6.58"),   // MLKEM768-X25519-SHA3-256
+            new ASN1ObjectIdentifier("1.3.6.1.5.5.7.6.59"),   // MLKEM768-ECDH-P256-SHA3-256
+            new ASN1ObjectIdentifier("1.3.6.1.5.5.7.6.60"));  // MLKEM768-ECDH-P384-SHA3-256
+
+    private static boolean isHybridKemKey(ASN1ObjectIdentifier oid)
+    {
+        return oid != null && HYBRID_KEM_OIDS.contains(oid);
+    }
+
+    /**
+     * Adds an RSA key transport recipient (RSA-OAEP or RSA PKCS#1 v1.5 depending on the configured key encryption algorithm).
+     */
+    private boolean addRsaRecipient(SMIMEEnvelopedGenerator gen, X509Certificate cert) throws Exception
+    {
+        if (log.isDebugEnabled()) {
+            log.debug("Encrypting: Encryption algorithm is " + this.m_encryptionAlgorithm.algName + "(" + m_encryptionAlgorithm.getOID().toString() + ")");
+            log.debug("Encrypting: Key encryption algorithm is " + this.m_keyEncryptionAlgorithm.algName + "(" + this.m_keyEncryptionAlgorithm.getOID().toString() + ")");
+        }
+        JcaAlgorithmParametersConverter paramsConverter = new JcaAlgorithmParametersConverter();
+        if( m_keyEncryptionAlgorithm == EncryptionAlgorithm.RSA_OAEP) {
+            OAEPParameterSpec oaepSpec = null;
+            if( m_keyEncryptionDigestAlgorithm == DigestAlgorithm.SHA256){
+                oaepSpec = new OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT);
+            }
+            if( m_keyEncryptionDigestAlgorithm == DigestAlgorithm.SHA384){
+                oaepSpec = new OAEPParameterSpec("SHA-384", "MGF1", MGF1ParameterSpec.SHA384, PSource.PSpecified.DEFAULT);
+            }
+            if( m_keyEncryptionDigestAlgorithm == DigestAlgorithm.SHA512){
+                oaepSpec = new OAEPParameterSpec("SHA-512", "MGF1", MGF1ParameterSpec.SHA512, PSource.PSpecified.DEFAULT);
+            }
+            if( m_keyEncryptionDigestAlgorithm == DigestAlgorithm.SHA1){
+                oaepSpec = new OAEPParameterSpec("SHA-1", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT);
+            }
+
+            AlgorithmIdentifier algorithmIdentifier = paramsConverter.getAlgorithmIdentifier(PKCSObjectIdentifiers.id_RSAES_OAEP, oaepSpec);
+            if (log.isDebugEnabled()) {
+                ASN1Encodable asn1Encodable = algorithmIdentifier.getParameters();
+                RSAESOAEPparams rsaesoaePparams = (RSAESOAEPparams)asn1Encodable;
+                log.debug("Encrypting: Key encryption algorithm parameters: Hash Algorithm: " + rsaesoaePparams.getHashAlgorithm().getAlgorithm().getId() +  " Mask Gen Algorithm: " + rsaesoaePparams.getMaskGenAlgorithm().getAlgorithm().getId() + " P Source Algorithm: " + rsaesoaePparams.getPSourceAlgorithm().getAlgorithm().getId());
+            }
+            // JceKeyTransRecipientInfoGenerator has at least 2 constructors
+            // with just a cert as the arg, the algorithm defaults to new JceAsymmetricKeyWrapper(recipientCert) for the AsymmetricKeyWrapper, which is RSA PKCS15
+            // you can also pass in the wrapper, RSA OAEP for example
+            JceKeyTransRecipientInfoGenerator jceKey = new JceKeyTransRecipientInfoGenerator(cert, algorithmIdentifier).setProvider(CryptoExtensions.getJCEProviderName());
+
+            // KeyEncryption set to RSA OAEP
+            gen.addRecipientInfoGenerator(jceKey);
+            return true;
+        }
+        if( m_keyEncryptionAlgorithm == EncryptionAlgorithm.RSA_PKCS1_V15) {
+            // Original version - KeyEncryption defaults to PKCS#1 v1.5 padding
+            gen.addRecipientInfoGenerator(new JceKeyTransRecipientInfoGenerator(cert).setProvider(CryptoExtensions.getJCEProviderName()));
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Adds an ML-KEM (RFC 9629 KEMRecipientInfo) recipient following the RFC 9936 conventions: HKDF with SHA-256 as the KDF,
+     * AES-128 key wrap for ML-KEM-512, and AES-256 key wrap for ML-KEM-768 and ML-KEM-1024.
+     * The ML-KEM parameter set is determined by the certificate's public key.  The m_keyEncryptionAlgorithm settings are RSA specific and are not used here.
+     */
+    private void addMlKemRecipient(SMIMEEnvelopedGenerator gen, X509Certificate cert) throws Exception
+    {
+        final ASN1ObjectIdentifier wrapOid = NISTObjectIdentifiers.id_alg_ml_kem_512.equals(getPublicKeyAlgorithmOid(cert)) ?
+                NISTObjectIdentifiers.id_aes128_wrap : NISTObjectIdentifiers.id_aes256_wrap;
+
+        addKemRecipient(gen, cert, wrapOid, new AlgorithmIdentifier(PKCSObjectIdentifiers.id_alg_hkdf_with_sha256));
+    }
+
+    /**
+     * Adds a hybrid (composite ML-KEM + X25519/ECDH) recipient.  Uses the same RFC 9629 KEMRecipientInfo structure as ML-KEM; the
+     * composite KEM combines both shared secrets.  Requires a JCE provider with composite KEM support (BouncyCastle 1.87+).
+     * All supported hybrids are ML-KEM-768 based, so AES-256 key wrap is used.  The KDF is left at the provider default
+     * until the composite ML-KEM CMS conventions are final.
+     * <p>
+     * PLACEHOLDER: this currently just delegates to addKemRecipient, the same as plain ML-KEM.  It is intentionally kept as a
+     * separate method from addMlKemRecipient so hybrid-specific logic has a home.  Likely future work here:
+     * <ul>
+     * <li>apply the KDF, key wrap, and KEK length required by the composite ML-KEM CMS conventions once the IETF LAMPS draft is final
+     *     (RFC 9936 only covers plain ML-KEM; these have not been reviewed for the composite algorithms)</li>
+     * <li>per-algorithm policy for the supported hybrids (see HYBRID_KEM_OIDS), e.g. different wrap or KDF for X25519 vs. ECDH P-256/P-384</li>
+     * <li>fail with a clear error (or fall back) when the JCE provider lacks composite KEM support (requires BouncyCastle 1.87+)</li>
+     * <li>revisit the OID list in HYBRID_KEM_OIDS when the draft OIDs are finalized</li>
+     * </ul>
+     */
+    private void addHybridRecipient(SMIMEEnvelopedGenerator gen, X509Certificate cert) throws Exception
+    {
+        addKemRecipient(gen, cert, NISTObjectIdentifiers.id_aes256_wrap, null);
+    }
+
+    private void addKemRecipient(SMIMEEnvelopedGenerator gen, X509Certificate cert, ASN1ObjectIdentifier wrapOid, AlgorithmIdentifier kdf) throws Exception
+    {
+        if (log.isDebugEnabled())
+        {
+            log.debug("Encrypting: Encryption algorithm is " + this.m_encryptionAlgorithm.algName + "(" + m_encryptionAlgorithm.getOID().toString() + ")");
+            log.debug("Encrypting: Key encapsulation algorithm is " + cert.getPublicKey().getAlgorithm() + "(" + getPublicKeyAlgorithmOid(cert).getId() + "), key wrap " + wrapOid.getId());
+        }
+
+        final JceKEMRecipientInfoGenerator kemGen = new JceKEMRecipientInfoGenerator(cert, wrapOid)
+                .setProvider(CryptoExtensions.getJCEProviderName());
+        if (kdf != null)
+            kemGen.setKDF(kdf);
+
+        gen.addRecipientInfoGenerator(kemGen);
     }
 
     //-----------------------------------------------------
@@ -661,6 +800,8 @@ public class SMIMECryptographerImpl implements Cryptographer
                     continue;
 
                 final RecipientId recId = generateRecipientSelector(decryptCert);
+                if (recId == null)
+                    continue;
 
                 final RecipientInformationStore recipients = m.getRecipientInfos();
                 final RecipientInformation recipient = recipients.get(recId);
@@ -669,32 +810,18 @@ public class SMIMECryptographerImpl implements Cryptographer
                 DefaultAlgorithmNameFinder defaultAlgorithmNameFinder = new DefaultAlgorithmNameFinder();
                 log.debug("Decrypting: Encryption algorithm is " + defaultAlgorithmNameFinder.getAlgorithmName(m.getContentEncryptionAlgorithm()) + "(" + m.getEncryptionAlgOID() + ")");
                 log.debug("Decrypting: Key encryption algorithm is " + defaultAlgorithmNameFinder.getAlgorithmName(recipient.getKeyEncryptionAlgorithm()) + "(" + recipient.getKeyEncryptionAlgorithm().getAlgorithm().getId() + ")");
-                if (recipient.getKeyEncryptionAlgorithm().getParameters() != null) {
-
-                    ASN1Encodable asn1Encodable = recipient.getKeyEncryptionAlgorithm().getParameters();
-                    RSAESOAEPparams rsaesoaePparams = null;
-                    /*
-                            RSAES-OAEP-params ::= SEQUENCE {
-                                hashAlgorithm [0] HashAlgorithm DEFAULT sha1,
-                                maskGenAlgorithm [1] MaskGenAlgorithm DEFAULT mgf1SHA1,
-                                pSourceAlgorithm [2] PSourceAlgorithm DEFAULT pSpecifiedEmpty
-                            }
-                    */
-                    if( asn1Encodable instanceof DERSequence) {
-                        DERSequence derSequence = (DERSequence) asn1Encodable;
-                        rsaesoaePparams = RSAESOAEPparams.getInstance(derSequence);
-                    }
-                    if( asn1Encodable instanceof DLSequence) {
-                        DLSequence dlSequence = (DLSequence) asn1Encodable;
-                        rsaesoaePparams = RSAESOAEPparams.getInstance(dlSequence);
-                    }
-                    if( rsaesoaePparams != null) {
-                        log.info("Decrypting: Key encryption algorithm parameters: Hash Algorithm: " + rsaesoaePparams.getHashAlgorithm().getAlgorithm().getId() + "(" + defaultAlgorithmNameFinder.getAlgorithmName(new ASN1ObjectIdentifier(rsaesoaePparams.getHashAlgorithm().getAlgorithm().getId())) + ") Mask Gen Algorithm: " + rsaesoaePparams.getMaskGenAlgorithm().getAlgorithm().getId() + "(" + getMaskFunctionGeneratorFromOID(rsaesoaePparams.getMaskGenAlgorithm().getAlgorithm().getId()) + ") P Source Algorithm: " + rsaesoaePparams.getPSourceAlgorithm().getAlgorithm().getId());
-                    }
-                }
-                final JceKeyTransEnvelopedRecipient recip = new DirectJceKeyTransEnvelopedRecipient(decryptCert.getPrivateKey());
-                recip.setProvider(CryptoExtensions.getJCESensitiveProviderName());
-                recip.setContentProvider(CryptoExtensions.getJCEProviderName());
+                // create the recipient (decryptor) that matches the type of RecipientInfo for this certificate's key
+                final ASN1ObjectIdentifier keyAlgOid = getPublicKeyAlgorithmOid(decryptCert);
+                final Recipient recip;
+                if (isRsaKey(keyAlgOid))
+                    recip = createRsaDecryptRecipient(recipient, decryptCert, defaultAlgorithmNameFinder);
+                else if (isMlKemKey(keyAlgOid))
+                    recip = createMlKemDecryptRecipient(decryptCert);
+                else if (isHybridKemKey(keyAlgOid))
+                    recip = createHybridDecryptRecipient(decryptCert);
+                else
+                    throw new NHINDException(MimeError.DisallowedEncryptionAlgorithm,
+                            "Unsupported decryption certificate public key algorithm: " + keyAlgOid.getId());
 
 
                 final byte[] decryptedPayload = recipient.getContent(recip);
@@ -726,10 +853,112 @@ public class SMIMECryptographerImpl implements Cryptographer
         return retEntity;
     }
 
+    /**
+     * Creates the RSA key transport recipient used to decrypt a message.  Also logs the RSA-OAEP parameters when present.
+     */
+    private Recipient createRsaDecryptRecipient(RecipientInformation recipient, X509CertificateEx decryptCert, DefaultAlgorithmNameFinder defaultAlgorithmNameFinder)
+    {
+    if (recipient.getKeyEncryptionAlgorithm().getParameters() != null) {
+
+        ASN1Encodable asn1Encodable = recipient.getKeyEncryptionAlgorithm().getParameters();
+        RSAESOAEPparams rsaesoaePparams = null;
+        /*
+                RSAES-OAEP-params ::= SEQUENCE {
+                    hashAlgorithm [0] HashAlgorithm DEFAULT sha1,
+                    maskGenAlgorithm [1] MaskGenAlgorithm DEFAULT mgf1SHA1,
+                    pSourceAlgorithm [2] PSourceAlgorithm DEFAULT pSpecifiedEmpty
+                }
+        */
+        if( asn1Encodable instanceof DERSequence) {
+            DERSequence derSequence = (DERSequence) asn1Encodable;
+            rsaesoaePparams = RSAESOAEPparams.getInstance(derSequence);
+        }
+        if( asn1Encodable instanceof DLSequence) {
+            DLSequence dlSequence = (DLSequence) asn1Encodable;
+            rsaesoaePparams = RSAESOAEPparams.getInstance(dlSequence);
+        }
+        if( rsaesoaePparams != null) {
+            log.info("Decrypting: Key encryption algorithm parameters: Hash Algorithm: " + rsaesoaePparams.getHashAlgorithm().getAlgorithm().getId() + "(" + defaultAlgorithmNameFinder.getAlgorithmName(new ASN1ObjectIdentifier(rsaesoaePparams.getHashAlgorithm().getAlgorithm().getId())) + ") Mask Gen Algorithm: " + rsaesoaePparams.getMaskGenAlgorithm().getAlgorithm().getId() + "(" + getMaskFunctionGeneratorFromOID(rsaesoaePparams.getMaskGenAlgorithm().getAlgorithm().getId()) + ") P Source Algorithm: " + rsaesoaePparams.getPSourceAlgorithm().getAlgorithm().getId());
+        }
+    }
+        final JceKeyTransEnvelopedRecipient recip = new DirectJceKeyTransEnvelopedRecipient(decryptCert.getPrivateKey());
+        recip.setProvider(CryptoExtensions.getJCESensitiveProviderName());
+        recip.setContentProvider(CryptoExtensions.getJCEProviderName());
+
+        return recip;
+    }
+
+    /**
+     * Creates the ML-KEM (KEMRecipientInfo) recipient used to decrypt a message.  The KEM parameter set, KDF, and key wrap
+     * algorithm are all read from the message's recipient info, so nothing needs to be configured here.
+     */
+    private Recipient createMlKemDecryptRecipient(X509CertificateEx decryptCert)
+    {
+        return createKemDecryptRecipient(decryptCert);
+    }
+
+    /**
+     * Creates the hybrid (composite ML-KEM) recipient used to decrypt a message.
+     * PLACEHOLDER: currently identical to ML-KEM; kept separate for hybrid-specific logic (see addHybridRecipient).
+     * Requires a JCE provider with composite KEM support (BouncyCastle 1.87+).
+     */
+    private Recipient createHybridDecryptRecipient(X509CertificateEx decryptCert)
+    {
+        return createKemDecryptRecipient(decryptCert);
+    }
+
+    /**
+     * Creates the KEM recipient used to decrypt a message.  The sensitive provider is used for the private key (asymmetric) operation
+     * and the content provider for the symmetric content decryption, the same split used for RSA.
+     * <p>
+     * HSM ASSUMPTION (UNVERIFIED): this assumes an HSM JCE provider named as the sensitive provider (for example Luna) will perform the KEM
+     * operation.  That has not been tested; no HSM with PQC support has been available.  Unlike RSA, this may not hold:
+     * <ul>
+     * <li>BouncyCastle's KEM unwrapper asks the sensitive provider for a Cipher named after the KEM (such as ML-KEM-768) and initializes
+     * it in UNWRAP_MODE with BouncyCastle's own KTSParameterSpec (KDF, wrap algorithm and other info).  An HSM provider is unlikely
+     * to accept that Cipher/spec combination, so it can fail with NoSuchAlgorithmException or InvalidAlgorithmParameterException.</li>
+     * <li>The DECRYPT_MODE fallback that DirectJceAsymmetricKeyUnwrapper provides for RSA does not apply to a KEM.  And the
+     * setMustProduceEncodableUnwrappedKey flag is not honored in BouncyCastle's KEM recipient path (see the TODO in JceKEMRecipient).</li>
+     * <li>If this fails with an HSM, the likely fix is a Direct style KEM recipient that decapsulates through the HSM provider
+     * (for example the javax.crypto.KEM API, if the provider supports it), derives the key encryption key and unwraps the content key itself.</li>
+     * </ul>
+     * HSM support for hybrid (composite) keys is UNKNOWN.  Thales documents plain ML-KEM/ML-DSA mechanisms for Luna 7 (firmware 7.9+), and hybrid
+     * only for the HSM's own cloning/backup and NTLS/SSH traffic.  No composite key mechanism was found, but that is not proof it is absent.
+     * Either way, the hybrid OIDs and KDF/wrap rules used here are BouncyCastle's, so an HSM-held hybrid key would need its own handling.
+     */
+    private Recipient createKemDecryptRecipient(X509CertificateEx decryptCert)
+    {
+        final JceKEMEnvelopedRecipient recip = new JceKEMEnvelopedRecipient(decryptCert.getPrivateKey());
+        recip.setProvider(CryptoExtensions.getJCESensitiveProviderName());
+        recip.setContentProvider(CryptoExtensions.getJCEProviderName());
+
+        return recip;
+    }
+
     /*
-     * Construct an RecipientId.  Added private function to support multiple versions of BC libraries.
+     * Construct a RecipientId for the decrypting certificate.  The type of RecipientId must match the type of RecipientInfo
+     * that was created for the certificate when the message was encrypted, so it is chosen from the public key algorithm OID
+     * (the same dispatch used for encryption).  Returns null if the certificate's key type is not supported for decryption.
      */
     private RecipientId generateRecipientSelector(X509Certificate decryptCert)
+    {
+        final ASN1ObjectIdentifier keyAlgOid = getPublicKeyAlgorithmOid(decryptCert);
+
+        if (isRsaKey(keyAlgOid))
+            return generateRsaRecipientSelector(decryptCert);
+        else if (isMlKemKey(keyAlgOid))
+            return generateMlKemRecipientSelector(decryptCert);
+        else if (isHybridKemKey(keyAlgOid))
+            return generateHybridRecipientSelector(decryptCert);
+
+        log.debug("Decrypting: Unsupported decryption certificate public key algorithm " + keyAlgOid.getId() + "; certificate will be skipped.");
+        return null;
+    }
+
+    /*
+     * RSA key transport RecipientId.  Added private function to support multiple versions of BC libraries.
+     */
+    private RecipientId generateRsaRecipientSelector(X509Certificate decryptCert)
     {
         RecipientId retVal = null;
 
@@ -748,7 +977,23 @@ public class SMIMECryptographerImpl implements Cryptographer
         }
 
         return retVal;
+    }
 
+    /*
+     * ML-KEM RecipientId.  Matches the KEMRecipientInfo created by addMlKemRecipient.
+     */
+    private RecipientId generateMlKemRecipientSelector(X509Certificate decryptCert)
+    {
+        return new JceKEMRecipientId(decryptCert);
+    }
+
+    /*
+     * Hybrid (composite ML-KEM) RecipientId.  Matches the KEMRecipientInfo created by addHybridRecipient.
+     * PLACEHOLDER: currently identical to ML-KEM; kept separate for hybrid-specific logic (see addHybridRecipient).
+     */
+    private RecipientId generateHybridRecipientSelector(X509Certificate decryptCert)
+    {
+        return new JceKEMRecipientId(decryptCert);
     }
 
     /**
@@ -836,7 +1081,8 @@ public class SMIMECryptographerImpl implements Cryptographer
             {
                 if (signer instanceof X509CertificateEx && isAllowedCertKey(signer))
                 {
-                    ContentSigner digestSigner = new JcaContentSignerBuilder(this.m_digestAlgorithm.getAlgName())
+                    // the signature algorithm depends on the signer's key type; m_digestAlgorithm only applies to RSA keys
+                    ContentSigner digestSigner = new JcaContentSignerBuilder(getSignatureAlgorithmName(signer))
                             .setProvider(CryptoExtensions.getJCESensitiveProviderName()).build(((X509CertificateEx) signer).getPrivateKey());
 
 
@@ -855,7 +1101,7 @@ public class SMIMECryptographerImpl implements Cryptographer
             final CMSSignedData signedData = gen.generate(content);
 
             final String  header = "signed; protocol=\"application/pkcs7-signature\"; micalg=" +
-                    CryptoAlgorithmsHelper.toDigestAlgorithmMicalg(this.m_digestAlgorithm);
+                    CryptoAlgorithmsHelper.toDigestAlgorithmMicalg(signedData.getDigestAlgorithmIDs());
 
             final String encodedSig = StringUtils.toEncodedString(Base64.encodeBase64(signedData.getEncoded(), true), StandardCharsets.UTF_8);
 
@@ -879,12 +1125,53 @@ public class SMIMECryptographerImpl implements Cryptographer
         {
             throw new SignatureException(SignatureError.InvalidMultipartSigned, e);
         }
+        catch (NHINDException e)
+        {
+            throw e;
+        }
         catch (Exception e)
         {
             throw new NHINDException(MimeError.Unexpected, e);
         }
         return retVal;
 
+    }
+
+    // Plain ML-DSA signature algorithms (RFC 9882).  These do not name a hash; BouncyCastle selects the CMS digest (SHA-512).
+    // Composite ML-DSA signature algorithms from the IETF LAMPS composite ML-DSA specification.  The hash is part of the algorithm.
+    // Revisit the composite OIDs if the specification changes.  Composites require BouncyCastle 1.87 or later at runtime.
+    // The key algorithm OID and the signature algorithm OID are the same value for all of these.
+    private static final Map<ASN1ObjectIdentifier, String> PQC_SIGNATURE_ALGORITHMS = Map.of(
+            NISTObjectIdentifiers.id_ml_dsa_44, "ML-DSA-44",
+            NISTObjectIdentifiers.id_ml_dsa_65, "ML-DSA-65",
+            NISTObjectIdentifiers.id_ml_dsa_87, "ML-DSA-87",
+            new ASN1ObjectIdentifier("1.3.6.1.5.5.7.6.45"), "MLDSA65-ECDSA-P256-SHA512",
+            new ASN1ObjectIdentifier("1.3.6.1.5.5.7.6.46"), "MLDSA65-ECDSA-P384-SHA512",
+            new ASN1ObjectIdentifier("1.3.6.1.5.5.7.6.48"), "MLDSA65-Ed25519-SHA512");
+
+    /**
+     * Gets the JCA signature algorithm name to use for a signer certificate, based on the OID of its public key.
+     * RSA keys use the configured m_digestAlgorithm.  Composite signature keys carry their own digest, so they are not treated as RSA.
+     */
+    private String getSignatureAlgorithmName(X509Certificate signer)
+    {
+        final ASN1ObjectIdentifier keyAlgOid = getPublicKeyAlgorithmOid(signer);
+
+        if (isRsaSigningKey(keyAlgOid))
+            return this.m_digestAlgorithm.getAlgName();
+
+        final String name = PQC_SIGNATURE_ALGORITHMS.get(keyAlgOid);
+        if (name != null)
+            return name;
+
+        throw new NHINDException(MimeError.DisallowedEncryptionAlgorithm,
+                "Unsupported signing certificate public key algorithm: " + keyAlgOid.getId() + " (" + signer.getPublicKey().getAlgorithm() + ")");
+    }
+
+    // RSA keys usable for signing, including RSASSA-PSS keys.
+    private static boolean isRsaSigningKey(ASN1ObjectIdentifier oid)
+    {
+        return isRsaKey(oid) || PKCSObjectIdentifiers.id_RSASSA_PSS.equals(oid);
     }
 
     /*
@@ -1057,14 +1344,7 @@ public class SMIMECryptographerImpl implements Cryptographer
      */
     protected boolean isAllowedCertKey(X509Certificate cert)
     {
-        // Check if it's an RSA key
-        if (cert.getPublicKey().getAlgorithm().contains("RSA"))
-        {
-            final RSAPublicKey rsaPk = (RSAPublicKey) cert.getPublicKey();
-            return rsaPk.getModulus().bitLength() >= 2048;
-        }
-
-        return true;
+        return CertKeyPolicy.isAllowedCertKey(cert);
     }
 
     protected void logDigests(SignerInformation sigInfo)
