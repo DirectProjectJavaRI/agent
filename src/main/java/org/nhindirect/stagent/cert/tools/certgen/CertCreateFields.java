@@ -43,6 +43,7 @@ public class CertCreateFields
 	private int keyStrength;
 	private X509Certificate signerCert;
 	private Key signerKey;
+	private String keyAlgorithm = CertGenerator.RSA;
 	
 	public CertCreateFields(Map<String, Object> attributes, File newCertFile, File newKeyFile,
 			char[] newPassword, int expDays, int keyStrength, X509Certificate signerCert, Key signerKey)
@@ -121,5 +122,16 @@ public class CertCreateFields
 		this.signerKey = signerKey;
 	}
 	
+	/**
+	 * The algorithm of the new certificate's key: RSA (the default, sized by the key strength) or a post-quantum algorithm.
+	 */
+	public String getKeyAlgorithm() {
+		return keyAlgorithm;
+	}
+
+	public void setKeyAlgorithm(String keyAlgorithm) {
+		this.keyAlgorithm = keyAlgorithm;
+	}
+
 }
 ///CLOVER:ON

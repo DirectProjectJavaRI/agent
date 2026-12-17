@@ -28,7 +28,9 @@ import java.awt.Point;
 import java.io.File;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import jakarta.mail.internet.AddressException;
@@ -54,7 +56,7 @@ class LeafCertGenDialog extends JDialog
 	{
 		super(parent, "Certificate Creation", true);
 		setResizable(false);
-		setSize(700, 260);
+		setSize(700, 360);
 		setResizable(false);
 		
 		Point pt = GraphicsEnvironment.getLocalGraphicsEnvironment().getCenterPoint();
@@ -97,6 +99,28 @@ class LeafCertGenDialog extends JDialog
 			digitalSig.setVisible(true);
 			
 			prePopulateFields();
+			
+			// default to the same kind of certificate as the CA
+			selectKeyAlgorithm(signer.getKeyAlgorithm());
+		}
+		
+		@Override
+		protected boolean isLeafPanel()
+		{
+			return true;
+		}
+		
+		@Override
+		protected void updateKeyOptions()
+		{
+			super.updateKeyOptions();
+			
+			// post-quantum certificates are single use, so their key usage is not selectable
+			if (keyEnc != null && signer != null)
+			{
+				keyEnc.setVisible(!isPqcSelected());
+				digitalSig.setVisible(!isPqcSelected());
+			}
 		}
 		
 		@Override
@@ -179,23 +203,6 @@ class LeafCertGenDialog extends JDialog
 				return;
 			}
 			
-			// create the new files
-			certFileField.setFile(createNewFileName(false));						
-			keyFileField.setFile(createNewFileName(true));	
-			
-			// check if the files already exist
-			if (certFileField.getFile().exists() || keyFileField.getFile().exists())
-			{
-				int selection = JOptionPane.showConfirmDialog(this, "The certificate or key file already exists for this email address.\r\n" +
-						"This operation will overwrite the file.  Continue?",
-						"Certificate Confilct", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
-				
-				if (selection == JOptionPane.NO_OPTION)
-					return;			
-			}
-			
-			
-			
 			// get the fields
 			Map<String, Object> attributes = new HashMap<String, Object>(); 
 			attributes.put("CN", cnField.getText());
@@ -217,15 +224,41 @@ class LeafCertGenDialog extends JDialog
 			int exp = Integer.parseInt(expField.getValue().toString());
 			int keyStre =  Integer.parseInt(keyStr.getValue().toString());
 			
-			CertCreateFields createFields = new CertCreateFields(attributes, certFileField.getFile(), keyFileField.getFile(),
-					passField.getPassword(), exp, 
-					keyStre, signerCert, signerKey);
+			// post-quantum algorithms need one certificate for signing and a second one for encryption
+			final boolean pqc = isPqcSelected();
+			final String[] suffixes = pqc ? new String[] {"_signing", "_encryption"} : new String[] {""};
+			final List<CertCreateFields> requests = new ArrayList<>();
+			boolean filesExist = false;
+			for (String suffix : suffixes)
+			{
+				final CertCreateFields request = new CertCreateFields(attributes, createNewFileName(false, suffix), 
+						createNewFileName(true, suffix), passField.getPassword(), exp, keyStre, signerCert, signerKey);
+				filesExist |= request.getNewCertFile().exists() || request.getNewKeyFile().exists();
+				requests.add(request);
+			}
 			
-			// create the cert
-			CertCreateFields retCert;
+			// check if the files already exist
+			if (filesExist)
+			{
+				int selection = JOptionPane.showConfirmDialog(this, "The certificate or key file already exists for this email address.\r\n" +
+						"This operation will overwrite the file.  Continue?",
+						"Certificate Confilct", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+				
+				if (selection == JOptionPane.NO_OPTION)
+					return;			
+			}
+			
+			// create the certs
 			try
 			{
-				retCert = CertGenerator.createCertificate(createFields, addToAltSubjects.isSelected());
+				if (pqc)
+				{
+					requests.get(0).setKeyAlgorithm(signingAlg.getValue().toString());
+					requests.get(1).setKeyAlgorithm(encryptionAlg.getValue().toString());
+					CertGenerator.createPqcLeafCertificates(requests.get(0), requests.get(1), addToAltSubjects.isSelected());
+				}
+				else
+					CertGenerator.createCertificate(requests.get(0), addToAltSubjects.isSelected());
 			}
 			catch (Exception e)
 			{
@@ -235,29 +268,26 @@ class LeafCertGenDialog extends JDialog
 			    return;
 			}
 			
-			if (retCert == null)
+			// SUCCESS... create the pkcs12 files
+			final StringBuilder created = new StringBuilder();
+			for (CertCreateFields request : requests)
 			{
-				JOptionPane.showMessageDialog(this,"An error occured creating the certificate: unknown error", 
-			 		    "Certificate Creation Error", JOptionPane.ERROR_MESSAGE);
-			 
-			    return;
+				File pcks12File = CreatePKCS12.create(request.getNewCertFile(), request.getNewKeyFile(), new String(passField.getPassword()), null);
+				
+				if (pcks12File == null)
+				{
+					JOptionPane.showMessageDialog(this,"An error occured creating the pkcs12 file: unknown error", 
+				 		    "Certificate Creation Error", JOptionPane.ERROR_MESSAGE);
+				 
+				    return;
+				}
+				
+				created.append("\r\n").append(request.getNewCertFile().getName())
+					.append("\r\n").append(request.getNewKeyFile().getName())
+					.append("\r\n").append(pcks12File.getName());
 			}
 			
-			// SUCCESS... create the pkcs12 file
-			File pcks12File = CreatePKCS12.create(retCert.getNewCertFile(), retCert.getNewKeyFile(), new String(passField.getPassword()), null);
-			
-			if (pcks12File == null)
-			{
-				JOptionPane.showMessageDialog(this,"An error occured creating the pkcs12 file: unknown error", 
-			 		    "Certificate Creation Error", JOptionPane.ERROR_MESSAGE);
-			 
-			    return;
-			}
-			
-			JOptionPane.showMessageDialog(this,"User/org certificate and private key created successfully:\r\n" +
-					retCert.getNewCertFile().getName() + "\r\n" +
-					retCert.getNewKeyFile().getName() + "\r\n" +
-					pcks12File.getName(), 
+			JOptionPane.showMessageDialog(this,"User/org certificate and private key created successfully:" + created, 
 		 		    "SUCCESS", JOptionPane.PLAIN_MESSAGE);
 			
 			// clear the fields

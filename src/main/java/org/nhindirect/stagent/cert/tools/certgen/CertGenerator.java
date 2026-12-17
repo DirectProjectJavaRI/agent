@@ -23,6 +23,7 @@ package org.nhindirect.stagent.cert.tools.certgen;
 
 import java.math.BigInteger;
 import java.security.AlgorithmParameters;
+import java.security.Key;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
@@ -30,6 +31,7 @@ import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Security;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Random;
@@ -55,20 +57,16 @@ import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.asn1.x509.X509Extensions;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.crypto.prng.VMPCRandomGenerator;
-import org.bouncycastle.jce.X509Principal;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequest;
-import org.bouncycastle.x509.X509V3CertificateGenerator;
-import org.bouncycastle.x509.extension.AuthorityKeyIdentifierStructure;
 import org.nhindirect.common.crypto.CryptoExtensions;
 
 /**
@@ -81,6 +79,16 @@ public class CertGenerator
 {
 	private static final String PBE_WITH_MD5_AND_DES_CBC_OID  = "1.2.840.113549.1.5.3";
 
+	
+	public static final String RSA = "RSA";
+	
+	/** Post-quantum and composite signing algorithms, usable for CA and signing certificates. */
+	public static final List<String> PQC_SIGNING_ALGORITHMS = List.of("ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
+			"MLDSA65-ECDSA-P256-SHA512", "MLDSA65-ECDSA-P384-SHA512", "MLDSA65-Ed25519-SHA512");
+	
+	/** Post-quantum and hybrid key encapsulation algorithms, usable for encryption certificates only. */
+	public static final List<String> PQC_ENCRYPTION_ALGORITHMS = List.of("ML-KEM-512", "ML-KEM-768", "ML-KEM-1024",
+			"MLKEM768-X25519-SHA3-256", "MLKEM768-ECDH-P256-SHA3-256", "MLKEM768-ECDH-P384-SHA3-256");
 	
     static
     {
@@ -95,12 +103,17 @@ public class CertGenerator
 	
 	public static CertCreateFields createCertificate(CertCreateFields fields, boolean addAltNames) throws Exception
 	{
-		// generate a key pair first using RSA and a key strength provided by the user
-		KeyPairGenerator kpg = (KeyPairGenerator) KeyPairGenerator.getInstance("RSA", CryptoExtensions.getJCEProviderName());
+		final String keyAlg = fields.getKeyAlgorithm();
 		
-		kpg.initialize(fields.getKeyStrength(), new SecureRandom());
+		if (fields.getSignerCert() == null && PQC_ENCRYPTION_ALGORITHMS.contains(keyAlg))
+			throw new IllegalArgumentException("A certificate authority requires a signing algorithm; " + keyAlg + " can only encrypt.");
 		
-		KeyPair keyPair = kpg.generateKeyPair();
+		final KeyPairGenerator kpg = KeyPairGenerator.getInstance(keyAlg, CryptoExtensions.getJCEProviderName());
+		
+		if (RSA.equals(keyAlg))
+			kpg.initialize(fields.getKeyStrength(), new SecureRandom());
+		
+		final KeyPair keyPair = kpg.generateKeyPair();
 		
 		if (fields.getSignerCert() == null)
 			// this is request for a new CA
@@ -109,6 +122,49 @@ public class CertGenerator
 			// new leaf certificate request
 			return createLeafCertificate(fields, keyPair, addAltNames);		
 	}	
+	
+	/**
+	 * Creates the pair of single use certificates needed with post-quantum algorithms: one for signing and one for encryption.
+	 * @param signing Fields for the signing certificate, including its output files and signing algorithm.
+	 * @param encryption Fields for the encryption certificate, including its output files and encryption algorithm.
+	 */
+	public static void createPqcLeafCertificates(CertCreateFields signing, CertCreateFields encryption, boolean addAltNames) throws Exception
+	{
+		if (!PQC_SIGNING_ALGORITHMS.contains(signing.getKeyAlgorithm()))
+			throw new IllegalArgumentException(signing.getKeyAlgorithm() + " is not a post-quantum signing algorithm.");
+		if (!PQC_ENCRYPTION_ALGORITHMS.contains(encryption.getKeyAlgorithm()))
+			throw new IllegalArgumentException(encryption.getKeyAlgorithm() + " is not a post-quantum encryption algorithm.");
+		
+		createCertificate(signing, addAltNames);
+		createCertificate(encryption, addAltNames);
+	}
+	
+	/**
+	 * Gets the name of a private key's algorithm as used by this generator.
+	 */
+	public static String getKeyAlgorithmName(Key key)
+	{
+		return key.getAlgorithm().startsWith(RSA) ? RSA : key.getAlgorithm();
+	}
+	
+	/*
+	 * The signature algorithm is determined by the issuer's key.  ML-DSA and composite keys use the same name for both.
+	 */
+	private static ContentSigner createSigner(PrivateKey issuerKey) throws Exception
+	{
+		final String keyAlg = getKeyAlgorithmName(issuerKey);
+		
+		return new JcaContentSignerBuilder(RSA.equals(keyAlg) ? "SHA256WithRSAEncryption" : keyAlg)
+				.setProvider(CryptoExtensions.getJCEProviderName())
+				.build(issuerKey);
+	}
+	
+	private static X509Certificate sign(JcaX509v3CertificateBuilder builder, PrivateKey issuerKey) throws Exception
+	{
+		return new JcaX509CertificateConverter()
+				.setProvider(CryptoExtensions.getJCEProviderName())
+				.getCertificate(builder.build(createSigner(issuerKey)));
+	}
 	
 	public static long generatePositiveRandom()
 	{
@@ -181,8 +237,9 @@ public class CertGenerator
 		// If the CSR had no key usage, default to digitalSignature and keyEncipherment
 		if (!hasKeyUsage)
 		{
-			certBuilder.addExtension(Extension.keyUsage, true,
-					new KeyUsage(KeyUsage.digitalSignature | KeyUsage.keyEncipherment));
+			// post-quantum signing keys cannot be used for encryption
+			certBuilder.addExtension(Extension.keyUsage, true, new KeyUsage(PQC_SIGNING_ALGORITHMS.contains(publicKey.getAlgorithm()) ?
+					KeyUsage.digitalSignature : KeyUsage.digitalSignature | KeyUsage.keyEncipherment));
 		}
 
 		// If the CSR had no SAN, add a DNS SAN derived from the subject CN
@@ -198,13 +255,7 @@ public class CertGenerator
 		}
 
 		// Sign the certificate with the signer's private key
-		final ContentSigner contentSigner = new JcaContentSignerBuilder("SHA256WithRSAEncryption")
-				.setProvider(CryptoExtensions.getJCEProviderName())
-				.build((PrivateKey) signerCert.getSignerKey());
-
-		return new JcaX509CertificateConverter()
-				.setProvider(CryptoExtensions.getJCEProviderName())
-				.getCertificate(certBuilder.build(contentSigner));
+		return sign(certBuilder, (PrivateKey) signerCert.getSignerKey());
 	}
 	
 	private static CertCreateFields createNewCA(CertCreateFields fields, KeyPair keyPair, boolean addAltNames) throws Exception
@@ -239,41 +290,39 @@ public class CertGenerator
 		if (DN.endsWith(","))
 			DN = DN.substring(0, DN.length() - 1);
 		
-		X509V3CertificateGenerator  v1CertGen = new X509V3CertificateGenerator();
-		
 		Calendar start = Calendar.getInstance();
 		Calendar end = Calendar.getInstance();
 		end.add(Calendar.DAY_OF_MONTH, fields.getExpDays()); 
 		
-        v1CertGen.setSerialNumber(BigInteger.valueOf(generatePositiveRandom()));
-        v1CertGen.setIssuerDN(new X509Principal(DN));
-        v1CertGen.setNotBefore(start.getTime());
-        v1CertGen.setNotAfter(end.getTime());
-        v1CertGen.setSubjectDN(new X509Principal(DN)); // issuer and subject are the same for a CA
-        v1CertGen.setPublicKey(keyPair.getPublic());
-        v1CertGen.setSignatureAlgorithm("SHA1WithRSAEncryption");
-        
-        v1CertGen.addExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(true));
-        
-        if (addAltNames && !altName.isEmpty())
-        {        	
-        	int nameType = altName.contains("@") ? GeneralName.rfc822Name : GeneralName.dNSName;
-        	
-        	GeneralNames subjectAltName = new GeneralNames(new GeneralName(nameType, altName));
-        	
-            v1CertGen.addExtension(X509Extensions.SubjectAlternativeName, false, subjectAltName);
-
-        }
-        
-        X509Certificate newCACert = v1CertGen.generate(keyPair.getPrivate(), CryptoExtensions.getJCEProviderName());
-        
-        // validate the certificate 
-        newCACert.verify(keyPair.getPublic());
-        
-        // write the certificate the file system
-        writeCertAndKey(newCACert, keyPair.getPrivate(), fields);
-       
-        return fields;
+		final X500Name name = new X500Name(DN); // issuer and subject are the same for a CA
+		final JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(name, 
+				BigInteger.valueOf(generatePositiveRandom()), start.getTime(), end.getTime(), name, keyPair.getPublic());
+		
+		builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+		
+		if (!RSA.equals(fields.getKeyAlgorithm()))
+		{
+			builder.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+			builder.addExtension(Extension.subjectKeyIdentifier, false,
+					new JcaX509ExtensionUtils().createSubjectKeyIdentifier(keyPair.getPublic()));
+		}
+		
+		if (addAltNames && !altName.isEmpty())
+		{
+			int nameType = altName.contains("@") ? GeneralName.rfc822Name : GeneralName.dNSName;
+			
+			builder.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(new GeneralName(nameType, altName)));
+		}
+		
+		final X509Certificate newCACert = sign(builder, keyPair.getPrivate());
+		
+		// validate the certificate 
+		newCACert.verify(keyPair.getPublic(), CryptoExtensions.getJCEProviderName());
+		
+		// write the certificate the file system
+		writeCertAndKey(newCACert, keyPair.getPrivate(), fields);
+		
+		return fields;
 	}
 	
 	private static CertCreateFields createLeafCertificate(CertCreateFields fields, KeyPair keyPair, boolean addAltNames) throws Exception
@@ -307,77 +356,83 @@ public class CertGenerator
 		if (DN.endsWith(","))
 			DN = DN.substring(0, DN.length() - 1);
 		
-		X509V3CertificateGenerator  v1CertGen = new X509V3CertificateGenerator();
-		
 		Calendar start = Calendar.getInstance();
 		Calendar end = Calendar.getInstance();
 		end.add(Calendar.DAY_OF_MONTH, fields.getExpDays()); 
 		
-        v1CertGen.setSerialNumber(BigInteger.valueOf(generatePositiveRandom())); // not the best way to do this... generally done with a db file
-        v1CertGen.setIssuerDN(fields.getSignerCert().getSubjectX500Principal()); // issuer is the parent cert
-        v1CertGen.setNotBefore(start.getTime());
-        v1CertGen.setNotAfter(end.getTime());
-        v1CertGen.setSubjectDN(new X509Principal(DN));
-        v1CertGen.setPublicKey(keyPair.getPublic());
-        v1CertGen.setSignatureAlgorithm("SHA1WithRSAEncryption");
-        
+		// issuer is the parent cert
+		final JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
+				new JcaX509CertificateHolder(fields.getSignerCert()).getSubject(),
+				BigInteger.valueOf(generatePositiveRandom()), // not the best way to do this... generally done with a db file
+				start.getTime(), end.getTime(), new X500Name(DN), keyPair.getPublic());
+		
 		// pointer to the parent CA
-        v1CertGen.addExtension(X509Extensions.AuthorityKeyIdentifier, false,
-        		new AuthorityKeyIdentifierStructure(fields.getSignerCert()));
-
-        /*
-        v1CertGen.addExtension(X509Extensions.SubjectKeyIdentifier, false,
-                new SubjectKeyIdentifier(keyPair.getPublic()));
-	    */
-
-        boolean allowToSign = (fields.getAttributes().get("ALLOWTOSIGN") != null && 
-        		fields.getAttributes().get("ALLOWTOSIGN").toString().equalsIgnoreCase("true"));
-        
-        v1CertGen.addExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(allowToSign));
-        
-        int keyUsage = 0;
-        if  (fields.getAttributes().get("KEYENC") != null && 
-        		fields.getAttributes().get("KEYENC").toString().equalsIgnoreCase("true"))
-        	keyUsage = keyUsage | KeyUsage.keyEncipherment;
-        
-        if  (fields.getAttributes().get("DIGSIG") != null && 
-                fields.getAttributes().get("DIGSIG").toString().equalsIgnoreCase("true"))
-            keyUsage = keyUsage | KeyUsage.digitalSignature;
-        	
-        if (keyUsage > 0)
-            v1CertGen.addExtension(X509Extensions.KeyUsage, false, new KeyUsage(keyUsage));
-        	
-        	
-        if (fields.getSignerCert().getSubjectAlternativeNames() != null)
-        {
-        	for (List<?> names : fields.getSignerCert().getSubjectAlternativeNames())
-        	{
-        		GeneralNames issuerAltName = new GeneralNames(new GeneralName((Integer)names.get(0), names.get(1).toString()));
-        	
-        		v1CertGen.addExtension(X509Extensions.IssuerAlternativeName, false, issuerAltName);
-        	}
-        }
-        
-        if (addAltNames && !altName.isEmpty())
-        {        	
-        	int nameType = altName.contains("@") ? GeneralName.rfc822Name : GeneralName.dNSName;
-        	
-        	GeneralNames subjectAltName = new GeneralNames(new GeneralName(nameType, altName));
-        	
-            v1CertGen.addExtension(X509Extensions.SubjectAlternativeName, false, subjectAltName);
-
-        }        
-        
-        // use the CA's private key to sign the certificate
-        X509Certificate newCACert = v1CertGen.generate((PrivateKey)fields.getSignerKey(), CryptoExtensions.getJCEProviderName());
-        
-        // validate the certificate 
-        newCACert.verify(fields.getSignerCert().getPublicKey());
-        
-        // write the certificate the file system
-        writeCertAndKey(newCACert, keyPair.getPrivate(), fields);
-       
-        return fields;
+		builder.addExtension(Extension.authorityKeyIdentifier, false,
+				new JcaX509ExtensionUtils().createAuthorityKeyIdentifier(fields.getSignerCert()));
+		
+		final boolean pqcSigning = PQC_SIGNING_ALGORITHMS.contains(fields.getKeyAlgorithm());
+		final boolean pqcEncryption = PQC_ENCRYPTION_ALGORITHMS.contains(fields.getKeyAlgorithm());
+		
+		// an encryption only certificate can never sign other certificates
+		boolean allowToSign = !pqcEncryption && (fields.getAttributes().get("ALLOWTOSIGN") != null && 
+				fields.getAttributes().get("ALLOWTOSIGN").toString().equalsIgnoreCase("true"));
+		
+		builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(allowToSign));
+		
+		int keyUsage = 0;
+		if (pqcSigning)
+			keyUsage = KeyUsage.digitalSignature | (allowToSign ? KeyUsage.keyCertSign : 0);
+		else if (pqcEncryption)
+			keyUsage = KeyUsage.keyEncipherment;
+		else
+		{
+			// classical certificates use the key usage selected by the user
+			if  (fields.getAttributes().get("KEYENC") != null && 
+					fields.getAttributes().get("KEYENC").toString().equalsIgnoreCase("true"))
+				keyUsage = keyUsage | KeyUsage.keyEncipherment;
+			
+			if  (fields.getAttributes().get("DIGSIG") != null && 
+					fields.getAttributes().get("DIGSIG").toString().equalsIgnoreCase("true"))
+				keyUsage = keyUsage | KeyUsage.digitalSignature;
+			
+			if (allowToSign)
+				keyUsage = keyUsage | KeyUsage.keyCertSign;
+		}
+		
+		if (keyUsage > 0)
+			builder.addExtension(Extension.keyUsage, pqcSigning || pqcEncryption, new KeyUsage(keyUsage));
+		
+		if (pqcSigning || pqcEncryption)
+			builder.addExtension(Extension.subjectKeyIdentifier, false,
+					new JcaX509ExtensionUtils().createSubjectKeyIdentifier(keyPair.getPublic()));
+		
+		if (fields.getSignerCert().getSubjectAlternativeNames() != null)
+		{
+			final List<GeneralName> issuerNames = new ArrayList<>();
+			for (List<?> names : fields.getSignerCert().getSubjectAlternativeNames())
+				issuerNames.add(new GeneralName((Integer)names.get(0), names.get(1).toString()));
+			
+			builder.addExtension(Extension.issuerAlternativeName, false, 
+					new GeneralNames(issuerNames.toArray(new GeneralName[0])));
+		}
+		
+		if (addAltNames && !altName.isEmpty())
+		{
+			int nameType = altName.contains("@") ? GeneralName.rfc822Name : GeneralName.dNSName;
+			
+			builder.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(new GeneralName(nameType, altName)));
+		}
+		
+		// use the CA's private key to sign the certificate
+		final X509Certificate newCert = sign(builder, (PrivateKey)fields.getSignerKey());
+		
+		// validate the certificate 
+		newCert.verify(fields.getSignerCert().getPublicKey(), CryptoExtensions.getJCEProviderName());
+		
+		// write the certificate the file system
+		writeCertAndKey(newCert, keyPair.getPrivate(), fields);
+		
+		return fields;
 	}	
 	
 	private static void writeCertAndKey(X509Certificate cert, PrivateKey key, CertCreateFields fields) throws Exception

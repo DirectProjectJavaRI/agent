@@ -34,6 +34,7 @@ import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Map;
 
+import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -90,6 +91,9 @@ class CAPanel extends JPanel
 	
 	protected SpinEntryField expField;
 	protected DropDownEntry keyStr;
+	protected DropDownEntry certType;
+	protected DropDownEntry signingAlg;
+	protected DropDownEntry encryptionAlg;
 	protected PasswordField passField;
 	
 	protected FileField certFileField;
@@ -106,6 +110,9 @@ class CAPanel extends JPanel
 	protected JCheckBox digitalSig;
 	
 	protected CertCreateFields currentCert;
+	
+	protected static final String TYPE_CLASSICAL = "Classical (RSA)";
+	protected static final String TYPE_PQC = "Post-Quantum (PQC)";
 	
 	public CAPanel()
 	{
@@ -139,7 +146,7 @@ class CAPanel extends JPanel
 		radioPanel.add(loadCA);
 		
 		JPanel fieldsPanel = new JPanel();
-		fieldsPanel.setLayout(new GridLayout(3, 3, 10,  10));
+		fieldsPanel.setLayout(new GridLayout(4, 3, 10,  10));
 			
 		cnField = new TextEntryField("CN:");
 		fieldsPanel.add(cnField);
@@ -162,11 +169,28 @@ class CAPanel extends JPanel
 		expField = new SpinEntryField("Experiation (Days):", 365);
 		fieldsPanel.add(expField);
 		
-		keyStr = new DropDownEntry("Key Strength:", new Object[] {1024, 2048, 4096});
-		fieldsPanel.add(keyStr);
-		
 		passField = new PasswordField("Password:");
 		fieldsPanel.add(passField);
+		
+		// only one of the key strength or the signing algorithm is shown, so they share a column
+		certType = new DropDownEntry("Certificate Type:", new Object[] {TYPE_CLASSICAL, TYPE_PQC});
+		fieldsPanel.add(certType);
+		
+		keyStr = new DropDownEntry("Key Strength:", new Object[] {1024, 2048, 4096});
+		keyStr.setValue(2048);
+		signingAlg = new DropDownEntry("Signing Algorithm:", CertGenerator.PQC_SIGNING_ALGORITHMS.toArray());
+		signingAlg.setValue("ML-DSA-65");
+		
+		JPanel keyPanel = new JPanel();
+		keyPanel.setLayout(new BoxLayout(keyPanel, BoxLayout.Y_AXIS));
+		keyPanel.add(keyStr);
+		keyPanel.add(signingAlg);
+		fieldsPanel.add(keyPanel);
+		
+		// CA certificates only sign, so the encryption algorithm only applies to leaf certificates
+		encryptionAlg = new DropDownEntry("Encryption Algorithm:", CertGenerator.PQC_ENCRYPTION_ALGORITHMS.toArray());
+		encryptionAlg.setValue("ML-KEM-768");
+		fieldsPanel.add(encryptionAlg);
 		
 		JPanel topPanel = new JPanel(new BorderLayout());
 		topPanel.add(radioPanel, BorderLayout.NORTH);
@@ -210,7 +234,6 @@ class CAPanel extends JPanel
 		
 		
 		JPanel addAltPanel = new JPanel(new GridLayout(2, 2));
-		addAltPanel.setPreferredSize(new Dimension(450, addAltPanel.getPreferredSize().height));
 		//addAltPanel.add(addToAltSubjects);
 		addAltPanel.add(allowedToSign);
 		addAltPanel.add(keyEnc);
@@ -235,8 +258,61 @@ class CAPanel extends JPanel
 		this.add(bottomPannel, BorderLayout.SOUTH);				
 	}
 	
+	/**
+	 * Shows the key options that apply to the selected certificate type.
+	 */
+	protected void updateKeyOptions()
+	{
+		final boolean pqc = isPqcSelected();
+		
+		keyStr.setVisible(!pqc);
+		signingAlg.setVisible(pqc);
+		encryptionAlg.setVisible(pqc && isLeafPanel());
+		revalidate();
+		repaint();
+	}
+	
+	protected boolean isPqcSelected()
+	{
+		return TYPE_PQC.equals(certType.getValue());
+	}
+	
+	protected boolean isLeafPanel()
+	{
+		return false;
+	}
+	
+	/**
+	 * Selects the certificate type and signing algorithm matching an existing key algorithm.
+	 */
+	protected void selectKeyAlgorithm(String keyAlgorithm)
+	{
+		final boolean pqc = CertGenerator.PQC_SIGNING_ALGORITHMS.contains(keyAlgorithm);
+		
+		certType.setValue(pqc ? TYPE_PQC : TYPE_CLASSICAL);
+		if (pqc)
+			signingAlg.setValue(keyAlgorithm);
+		updateKeyOptions();
+	}
+	
+	private void setKeyOptionsEnabled(boolean enabled)
+	{
+		certType.setEnabled(enabled);
+		keyStr.setEnabled(enabled);
+		signingAlg.setEnabled(enabled);
+		encryptionAlg.setEnabled(enabled);
+	}
+	
 	private void addActions()
 	{
+		certType.addSelectionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e)
+			{
+				updateKeyOptions();
+			}
+		});
+		updateKeyOptions();
+		
 		loadCert.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e)
 			{
@@ -305,7 +381,7 @@ class CAPanel extends JPanel
 				emailField.setEnabled(true);
 				
 				expField.setEnabled(true);
-				keyStr.setEnabled(true);
+				setKeyOptionsEnabled(true);
 				passField.setEnabled(true);			
 
 				certFileField.setEnabled(true);
@@ -331,7 +407,10 @@ class CAPanel extends JPanel
 					emailField.setText("");
 					
 					expField.setValue(365);
-					keyStr.setValue("1024");
+					keyStr.setValue(2048);
+					signingAlg.setValue("ML-DSA-65");
+					encryptionAlg.setValue("ML-KEM-768");
+					certType.setValue(TYPE_CLASSICAL);
 					passField.clear();			
 					certFileField.setFile(null);
 					keyFileField.setFile(null);
@@ -360,7 +439,7 @@ class CAPanel extends JPanel
 				emailField.setEnabled(false);
 				
 				expField.setEnabled(false);
-				keyStr.setEnabled(false);
+				setKeyOptionsEnabled(false);
 				passField.setEnabled(true);	
 				
 				loadCert.setVisible(true);
@@ -389,7 +468,7 @@ class CAPanel extends JPanel
 				emailField.setEnabled(false);
 				
 				expField.setEnabled(false);
-				keyStr.setEnabled(false);
+				setKeyOptionsEnabled(false);
 				passField.setEnabled(false);	
 
 				createCA.setEnabled(false);
@@ -467,6 +546,11 @@ class CAPanel extends JPanel
 	
 	protected File createNewFileName(boolean isKey)
 	{
+		return createNewFileName(isKey, "");
+	}
+	
+	protected File createNewFileName(boolean isKey, String suffix)
+	{
 		String fileName;
 		
 		int index;
@@ -488,6 +572,8 @@ class CAPanel extends JPanel
 			else
 				fileName = field;			
 		}
+		
+		fileName += suffix;
 		
 		if (isKey)
 			fileName += "Key";
@@ -556,6 +642,7 @@ class CAPanel extends JPanel
 		CertCreateFields createFields = new CertCreateFields(attributes, certFileField.getFile(), keyFileField.getFile(),
 				passField.getPassword(), exp, 
 				keyStre, null, null);
+		createFields.setKeyAlgorithm(isPqcSelected() ? signingAlg.getValue().toString() : CertGenerator.RSA);
 		
 		// this enough info to create the files... lets do it
 		CertCreateFields retCert;
@@ -676,6 +763,7 @@ class CAPanel extends JPanel
 			this.orgField.setText("");	
 		
 		this.expField.setValue(retCert.getExpDays());
+		selectKeyAlgorithm(retCert.getKeyAlgorithm());
 		
 		JOptionPane.showMessageDialog(this,"CA certificate and private key loaded successfully.", 
 	 		    "SUCCESS", JOptionPane.PLAIN_MESSAGE);
@@ -818,6 +906,11 @@ class CAPanel extends JPanel
 		public void setValue(Object value)
 		{
 			selections.setSelectedItem(value);
+		}
+		
+		public void addSelectionListener(ActionListener listener)
+		{
+			selections.addActionListener(listener);
 		}		
 	}	
 	

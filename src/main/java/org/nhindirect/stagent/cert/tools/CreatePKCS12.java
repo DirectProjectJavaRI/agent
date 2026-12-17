@@ -32,19 +32,14 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.security.Key;
-import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
-import java.security.spec.PKCS8EncodedKeySpec;
 
-import javax.crypto.EncryptedPrivateKeyInfo;
-import javax.crypto.SecretKey;
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.PBEKeySpec;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
 import org.nhindirect.common.crypto.CryptoExtensions;
+import org.nhindirect.stagent.cert.tools.certgen.PrivateKeyParser;
 
 ///CLOVER:OFF
 public class CreatePKCS12 
@@ -195,24 +190,7 @@ public class CreatePKCS12
 			
 			IOUtils.closeQuietly(inStr);
 			
-			KeyFactory kf = KeyFactory.getInstance("RSA", CryptoExtensions.getJCEProviderName());
-			PKCS8EncodedKeySpec keysp = null;
-			if (password != null && !password.isEmpty())
-			{
-				EncryptedPrivateKeyInfo encInfo = new EncryptedPrivateKeyInfo(keyData);
-				PBEKeySpec keySpec = new PBEKeySpec(password.toCharArray());
-				String alg = encInfo.getAlgName();
-				
-				SecretKeyFactory secFactory = SecretKeyFactory.getInstance(alg, CryptoExtensions.getJCEProviderName()); 
-				SecretKey secKey = secFactory.generateSecret(keySpec);
-				keysp = encInfo.getKeySpec(secKey, CryptoExtensions.getJCEProviderName());
-			}
-			else
-			{
-				keysp = new PKCS8EncodedKeySpec ( keyData );
-			}
-				
-			Key privKey = kf.generatePrivate (keysp);
+			Key privKey = PrivateKeyParser.parse(keyData, password == null ? null : password.toCharArray());
 			
 			char[] array = "".toCharArray();
 			

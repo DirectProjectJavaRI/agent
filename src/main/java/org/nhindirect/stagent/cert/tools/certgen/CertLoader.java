@@ -24,19 +24,13 @@ package org.nhindirect.stagent.cert.tools.certgen;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.InputStream;
-import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.Map;
 
-import javax.crypto.EncryptedPrivateKeyInfo;
-import javax.crypto.SecretKey;
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.PBEKeySpec;
 import javax.security.auth.x500.X500Principal;
 
 import org.apache.commons.io.FileUtils;
@@ -69,24 +63,7 @@ public class CertLoader
 		
 		IOUtils.closeQuietly(inStr);
 		
-		KeyFactory kf = KeyFactory.getInstance("RSA", CryptoExtensions.getJCEProviderName());
-		PKCS8EncodedKeySpec keysp = null;
-		if (password != null && password.length > 0)
-		{
-			EncryptedPrivateKeyInfo encInfo = new EncryptedPrivateKeyInfo(keyData);
-			PBEKeySpec keySpec = new PBEKeySpec(password);
-			String alg = encInfo.getAlgName();
-			
-			SecretKeyFactory secFactory = SecretKeyFactory.getInstance(alg, CryptoExtensions.getJCEProviderName()); 
-			SecretKey secKey = secFactory.generateSecret(keySpec);
-			keysp = encInfo.getKeySpec(secKey, CryptoExtensions.getJCEProviderName());
-		}
-		else
-		{
-			keysp = new PKCS8EncodedKeySpec ( keyData );
-		}
-			
-		PrivateKey privKey = kf.generatePrivate (keysp);
+		PrivateKey privKey = PrivateKeyParser.parse(keyData, password);
 		
 		Map<String, Object> attributes = getAttributes(cert);
 		
@@ -101,6 +78,7 @@ public class CertLoader
 		int keyStr = 1024;  // just hard coded
 		
 		CertCreateFields retVal = new CertCreateFields(attributes, certFile, keyFile, password, (int)diffDays, keyStr, cert, privKey);
+		retVal.setKeyAlgorithm(CertGenerator.getKeyAlgorithmName(privKey));
 		
 		return retVal;
 	}
