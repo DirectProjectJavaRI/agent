@@ -42,6 +42,13 @@ public class DirectProjectCertGenerator extends JFrame
 	
 	private CAPanel certAuth;
 
+	static
+	{
+		// BouncyCastle 1.87 wraps PKCS12 files with 300,000 iterations by default, which makes every operation that
+		// opens a private key (such as certificate discovery over DNS) slow.  Use the same value as the config service.
+		System.setProperty("org.bouncycastle.pkcs12.store_it_count", "51200");
+	}
+
 	public static void main(String[] _args)
 	{     		
 		DirectProjectCertGenerator hi = new DirectProjectCertGenerator();
