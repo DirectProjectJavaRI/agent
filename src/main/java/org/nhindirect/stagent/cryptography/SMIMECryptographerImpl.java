@@ -799,6 +799,18 @@ public class SMIMECryptographerImpl implements Cryptographer
                 if (!this.isAllowedCertKey(decryptCert))
                     continue;
 
+                // The recipient's certificates include the ones used for signing, whose keys cannot decrypt.  This check is
+                // defensive and intentionally kept: a sender should never be able to encrypt to such a key, so the message
+                // should never name one as a recipient.  If one does anyway, skip it here rather than let it fall through to
+                // the decryptor selection below and abort the attempt before the remaining certificates are tried.
+                final ASN1ObjectIdentifier keyAlgOid = getPublicKeyAlgorithmOid(decryptCert);
+                if (!isDecryptionCapableKey(keyAlgOid))
+                {
+                    log.warn("Skipping decryption certificate {}: its public key algorithm cannot be used for decryption: {} ({})",
+                            decryptCert.getSubjectX500Principal(), keyAlgOid.getId(), decryptCert.getPublicKey().getAlgorithm());
+                    continue;
+                }
+
                 final RecipientId recId = generateRecipientSelector(decryptCert);
                 if (recId == null)
                     continue;
@@ -811,17 +823,13 @@ public class SMIMECryptographerImpl implements Cryptographer
                 log.debug("Decrypting: Encryption algorithm is " + defaultAlgorithmNameFinder.getAlgorithmName(m.getContentEncryptionAlgorithm()) + "(" + m.getEncryptionAlgOID() + ")");
                 log.debug("Decrypting: Key encryption algorithm is " + defaultAlgorithmNameFinder.getAlgorithmName(recipient.getKeyEncryptionAlgorithm()) + "(" + recipient.getKeyEncryptionAlgorithm().getAlgorithm().getId() + ")");
                 // create the recipient (decryptor) that matches the type of RecipientInfo for this certificate's key
-                final ASN1ObjectIdentifier keyAlgOid = getPublicKeyAlgorithmOid(decryptCert);
                 final Recipient recip;
                 if (isRsaKey(keyAlgOid))
                     recip = createRsaDecryptRecipient(recipient, decryptCert, defaultAlgorithmNameFinder);
                 else if (isMlKemKey(keyAlgOid))
                     recip = createMlKemDecryptRecipient(decryptCert);
-                else if (isHybridKemKey(keyAlgOid))
-                    recip = createHybridDecryptRecipient(decryptCert);
                 else
-                    throw new NHINDException(MimeError.DisallowedEncryptionAlgorithm,
-                            "Unsupported decryption certificate public key algorithm: " + keyAlgOid.getId());
+                    recip = createHybridDecryptRecipient(decryptCert);
 
 
                 final byte[] decryptedPayload = recipient.getContent(recip);
@@ -1081,6 +1089,15 @@ public class SMIMECryptographerImpl implements Cryptographer
             {
                 if (signer instanceof X509CertificateEx && isAllowedCertKey(signer))
                 {
+                    // the sender's certificates include the ones used for encryption, whose keys may not be able to sign
+                    final ASN1ObjectIdentifier keyAlgOid = getPublicKeyAlgorithmOid(signer);
+                    if (!isSigningCapableKey(keyAlgOid))
+                    {
+                        log.warn("Skipping signing certificate {}: its public key algorithm cannot be used for signing: {} ({})",
+                                signer.getSubjectX500Principal(), keyAlgOid.getId(), signer.getPublicKey().getAlgorithm());
+                        continue;
+                    }
+
                     // the signature algorithm depends on the signer's key type; m_digestAlgorithm only applies to RSA keys
                     ContentSigner digestSigner = new JcaContentSignerBuilder(getSignatureAlgorithmName(signer))
                             .setProvider(CryptoExtensions.getJCESensitiveProviderName()).build(((X509CertificateEx) signer).getPrivateKey());
@@ -1094,14 +1111,21 @@ public class SMIMECryptographerImpl implements Cryptographer
                 }
             }
 
+            // the generator does not object to having no signers; it would produce a message that carries no signature
+            if (certList.isEmpty())
+                throw new NHINDException(MimeError.DisallowedEncryptionAlgorithm,
+                        "None of the sender certificates can be used for signing.");
+
             final JcaCertStore  certs = new JcaCertStore(certList);
             gen.addCertificates(certs);
             final CMSProcessableByteArray content = new CMSProcessableByteArray(entity);
 
             final CMSSignedData signedData = gen.generate(content);
 
+            // signers using different digests produce a comma separated list, which is only a legal parameter value when quoted
+            final String micalg = CryptoAlgorithmsHelper.toDigestAlgorithmMicalg(signedData.getDigestAlgorithmIDs());
             final String  header = "signed; protocol=\"application/pkcs7-signature\"; micalg=" +
-                    CryptoAlgorithmsHelper.toDigestAlgorithmMicalg(signedData.getDigestAlgorithmIDs());
+                    (micalg.contains(",") ? "\"" + micalg + "\"" : micalg);
 
             final String encodedSig = StringUtils.toEncodedString(Base64.encodeBase64(signedData.getEncoded(), true), StandardCharsets.UTF_8);
 
@@ -1166,6 +1190,17 @@ public class SMIMECryptographerImpl implements Cryptographer
 
         throw new NHINDException(MimeError.DisallowedEncryptionAlgorithm,
                 "Unsupported signing certificate public key algorithm: " + keyAlgOid.getId() + " (" + signer.getPublicKey().getAlgorithm() + ")");
+    }
+
+    private static boolean isSigningCapableKey(ASN1ObjectIdentifier oid)
+    {
+        return isRsaSigningKey(oid) || PQC_SIGNATURE_ALGORITHMS.containsKey(oid);
+    }
+
+    // Keys that can receive an encrypted message, and therefore decrypt one.
+    private static boolean isDecryptionCapableKey(ASN1ObjectIdentifier oid)
+    {
+        return isRsaKey(oid) || isMlKemKey(oid) || isHybridKemKey(oid);
     }
 
     // RSA keys usable for signing, including RSASSA-PSS keys.
