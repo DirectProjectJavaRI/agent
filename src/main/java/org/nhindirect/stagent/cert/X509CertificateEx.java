@@ -23,7 +23,9 @@ THE POSSIBILITY OF SUCH DAMAGE.
 package org.nhindirect.stagent.cert;
 
 import java.math.BigInteger;
+import java.security.GeneralSecurityException;
 import java.security.InvalidKeyException;
+import java.security.KeyFactory;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.Principal;
@@ -36,12 +38,18 @@ import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
 
 import javax.security.auth.x500.X500Principal;
+
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.nhindirect.common.crypto.CryptoExtensions;
+import org.nhindirect.stagent.AgentError;
+import org.nhindirect.stagent.NHINDException;
 
 /**
  * Extended X509 certificate that contains private key information.
@@ -64,9 +72,37 @@ public class X509CertificateEx extends X509Certificate
 		if (cert == null || privKey == null)
 			throw new IllegalArgumentException();
 		
-		return new X509CertificateEx(cert, privKey);
+		return new X509CertificateEx(cert, toBouncyCastleKey(privKey));
 	}
 	
+	
+	/**
+	 * Newer Java updates (21.0.13 among them) implement ML-DSA themselves, so their key stores and ciphers return private
+	 * key objects that BouncyCastle cannot sign with.  This rebuilds those keys as BouncyCastle keys.  Other keys, including
+	 * keys held on a hardware token (which have no encoding), are returned unchanged.
+	 * @param key The private key.
+	 * @return A private key that BouncyCastle can use.
+	 */
+	protected static PrivateKey toBouncyCastleKey(PrivateKey key)
+	{
+		if (key == null || !key.getAlgorithm().startsWith("ML-DSA") || key.getClass().getName().startsWith("org.bouncycastle."))
+			return key;
+		
+		final byte[] encoded = key.getEncoded();
+		if (encoded == null)
+			return key;
+		
+		try
+		{
+			CryptoExtensions.registerJCEProviders();
+			return KeyFactory.getInstance(key.getAlgorithm(), BouncyCastleProvider.PROVIDER_NAME)
+					.generatePrivate(new PKCS8EncodedKeySpec(encoded));
+		}
+		catch (GeneralSecurityException e)
+		{
+			throw new NHINDException(AgentError.Unexpected, "Failed to convert " + key.getAlgorithm() + " private key.", e);
+		}
+	}
 	
 	protected X509CertificateEx(X509Certificate cert, PrivateKey _privKey)
 	{

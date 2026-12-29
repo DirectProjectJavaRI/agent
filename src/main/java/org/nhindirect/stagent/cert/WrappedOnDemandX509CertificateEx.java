@@ -107,7 +107,7 @@ public class WrappedOnDemandX509CertificateEx extends X509CertificateEx
     	final String keyAlg = this.internalCert.getPublicKey().getAlgorithm();
     	try
     	{
-    		wrappedKey = (PrivateKey)wrapManager.unwrapWithSecretKey((SecretKey)mgr.getPrivateKeyProtectionKey(), wrappedData, keyAlg, Cipher.PRIVATE_KEY);
+    		wrappedKey = toBouncyCastleKey((PrivateKey)wrapManager.unwrapWithSecretKey((SecretKey)mgr.getPrivateKeyProtectionKey(), wrappedData, keyAlg, Cipher.PRIVATE_KEY));
     	}
     	catch (CryptoException e)
     	{
