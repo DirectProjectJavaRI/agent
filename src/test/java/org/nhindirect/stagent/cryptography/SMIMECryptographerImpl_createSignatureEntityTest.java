@@ -166,6 +166,38 @@ public class SMIMECryptographerImpl_createSignatureEntityTest
 			}
 		}
 	}
+	/*
+	 * ML-DSA does not name a hash, so the digest in the SignerInfo and the micalg come from BouncyCastle's choice (SHA-512).
+	 */
+	@Test
+	public void testCreateSignatureEntity_mlDsaSigner_assertSha512DigestAndMicalg() throws Exception
+	{
+		final SMIMECryptographerImpl impl = new SMIMECryptographerImpl();
+
+		final String testMessage = TestUtils.readResource("MultipartMimeMessage.txt");
+		final MimeEntity ent = new Message(new ByteArrayInputStream(testMessage.getBytes())).extractEntityForSignature(true);
+		final byte[] bytesToSign = EntitySerializer.Default.serializeToBytes(ent);
+
+		final X509Certificate mlDsaSigner = PqcTestCerts.selfSignedSigningCert("ML-DSA-65");
+
+		final MimeMultipart mm = impl.createSignatureEntity(bytesToSign, Arrays.asList(mlDsaSigner));
+
+		assertNotNull(mm);
+		assertEquals(2, mm.getCount());
+
+		final ContentType type = new ContentType(mm.getContentType());
+		assertTrue(type.match("multipart/signed"));
+		assertEquals("sha512", type.getParameter("micalg"));
+
+		final CMSSignedData data = deserializeSignatureEnvelope(mm);
+		assertEquals(1, data.getSignerInfos().getSigners().size());
+		for (SignerInformation sigInfo : (Collection<SignerInformation>)data.getSignerInfos().getSigners())
+		{
+			assertTrue(sigInfo.verify(new JcaSimpleSignerInfoVerifierBuilder().setProvider(CryptoExtensions.getJCEProviderName()).build(mlDsaSigner)));
+			assertEquals(DigestAlgorithm.SHA512.getOID(), sigInfo.getDigestAlgOID());
+		}
+	}
+
 	protected void validateSignature(CMSSignedData data, X509Certificate signerCert) throws Exception
 	{
     	assertNotNull(data);

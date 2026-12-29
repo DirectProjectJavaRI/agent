@@ -24,7 +24,6 @@ package org.nhindirect.stagent.trust;
 
 
 import java.security.cert.X509Certificate;
-import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -39,6 +38,7 @@ import org.nhindirect.policy.PolicyFilterFactory;
 import org.nhindirect.policy.PolicyParseException;
 import org.nhindirect.policy.PolicyProcessException;
 import org.nhindirect.policy.PolicyRequiredException;
+import org.nhindirect.stagent.cryptography.CertKeyPolicy;
 import org.nhindirect.stagent.AgentError;
 import org.nhindirect.stagent.AgentException;
 import org.nhindirect.stagent.IncomingMessage;
@@ -383,13 +383,6 @@ public class TrustModel
      */
     protected boolean isAllowedCertKey(X509Certificate cert)
     {
-    	// Check if it's an RSA key
-    	if (cert.getPublicKey().getAlgorithm().contains("RSA"))
-    	{
-    		final RSAPublicKey rsaPk = (RSAPublicKey) cert.getPublicKey();
-    		return rsaPk.getModulus().bitLength() >= 2048;
-    	}
-    	
-    	return true;
+    	return CertKeyPolicy.isAllowedCertKey(cert);
     }
 }
